@@ -1,0 +1,57 @@
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.repository == 'RobertCoPilot/Jellyfin-Enhanced'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    steps:
+      - name: Read verified Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Enable squash auto-merge for minor and patch updates
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
+          steps.metadata.outputs.update-type == 'version-update:semver-patch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          # Without required checks, gh --auto can merge immediately.
+          while true; do
+            checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?per_page=100")
+            state=$(jq -r '
+              if .total_count > 100 then "incomplete"
+              else [.check_runs[] | select(.name != "auto-merge")] |
+                if any(.[]; .status == "completed" and
+                  (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped"))
+                then "failed"
+                elif any(.[]; .app.slug == "github-actions" and .name == "frontend" and .conclusion == "success")
+                  and all(.[]; .status == "completed") then "passed"
+                else "waiting" end
+              end' <<< "$checks")
+            case "$state" in
+              passed) break ;;
+              waiting) sleep 20 ;;
+              *) echo "Checks $state. Leaving PR open."; exit 0 ;;
+            esac
+          done
+          gh pr merge --auto --squash "$PR" --repo "$GITHUB_REPOSITORY" --match-head-commit "$HEAD_SHA"
